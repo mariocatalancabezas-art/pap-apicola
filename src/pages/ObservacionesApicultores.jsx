@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { MessageSquare, Search, FileText, Stethoscope } from 'lucide-react'
 import { db } from '../lib/db'
+import { listarApicultoresPadron } from '../lib/apicultoresPadron'
 import { useAuth } from '../lib/AuthContext'
 import { useNavigate } from 'react-router-dom'
 
@@ -66,19 +67,9 @@ export default function ObservacionesApicultores() {
   async function cargar() {
     setLoading(true)
     try {
-      const all = await db.apicultores
-        .filter(a => !a.deleted_at)
-        .toArray()
+      const all = await listarApicultoresPadron()
       all.sort((x, y) => String(x.created_at || '').localeCompare(String(y.created_at || '')))
-      const seen = new Set()
-      const unicos = []
-      for (const a of all) {
-        const key = (a.nombre_completo || '').trim().toUpperCase()
-        if (!key || seen.has(key)) continue
-        seen.add(key)
-        unicos.push(a)
-      }
-      setApicultores(unicos)
+      setApicultores(all)
     } catch (err) {
       setMsg('✗ Error al cargar: ' + err.message)
     } finally {

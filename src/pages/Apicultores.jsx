@@ -1,17 +1,20 @@
 import React, { useState, useEffect } from 'react'
+import { Link } from 'react-router-dom'
 import { PlusCircle, Pencil, Trash2, Search, Phone, Save, X, User, ChevronUp, ChevronDown, Group, Copy, Printer, Download } from 'lucide-react'
-import { db, generateUUID, SYNC_STATUS } from '../lib/db'
+import { db, SYNC_STATUS } from '../lib/db'
 import { useAuth } from '../lib/AuthContext'
-import { syncAll, onSyncChange } from '../lib/sync'
-import { dedupeApicultoresLocal } from '../lib/initApicultores'
+import { onSyncChange } from '../lib/sync'
 import { exportApicultores, shareApicultores } from '../lib/exports'
 import ShareButton from '../components/ShareButton'
+import { listarApicultoresPadron, crearApicultorPadron, editarApicultorPadron, eliminarApicultorPadron, suscribirPadron } from '../lib/apicultoresPadron'
 
 export default function Apicultores() {
   const { user } = useAuth()
   const [apicultores, setApicultores] = useState([])
+  const [copiasLocales, setCopiasLocales] = useState([])
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
+  const [errorCarga, setErrorCarga] = useState('')
   const [editingId, setEditingId] = useState(null)
   const [editForm, setEditForm] = useState({})
   const [sortField, setSortField] = useState('nombre_completo')
@@ -38,6 +41,7 @@ export default function Apicultores() {
   async function load() {
     console.log('[Apicultores] Iniciando carga...')
     setLoading(true)
+    setErrorCarga('')
     try {
       // Verificar que db.apicultores existe
       if (!db || !db.apicultores) {
@@ -47,46 +51,20 @@ export default function Apicultores() {
       }
 
       // Eliminar duplicados locales antes de mostrar la lista
-      await dedupeApicultoresLocal()
+      console.info('[Apicultores] Carga sin eliminar ni fusionar registros locales')
 
       // Filtrar eliminados (soft delete) y ordenar
-      const all = await db.apicultores
-        .filter(a => !a.deleted_at)
-        .toArray()
+      const all = await listarApicultoresPadron()
+      setCopiasLocales(await db.apicultores.where('sync_status').equals(SYNC_STATUS.PENDING).toArray())
 
       // Rellenar emails desde visitas por RUT
-      const visitas = await db.visitas.filter(v => !v.deleted_at).toArray()
-      const emailPorRut = {}
-      for (const v of visitas) {
-        const rut = String(v.f3_rut || '').replace(/[^0-9kK]/g, '').toUpperCase()
-        const email = v.f5_email?.trim()
-        if (rut && email && !emailPorRut[rut]) {
-          emailPorRut[rut] = email
-        }
-      }
-      const actualizados = []
-      for (const a of all) {
-        const rut = String(a.rut || '').replace(/[^0-9kK]/g, '').toUpperCase()
-        if (rut && emailPorRut[rut] && !a.email) {
-          a.email = emailPorRut[rut]
-          actualizados.push(a)
-        }
-      }
-      if (actualizados.length > 0) {
-        await db.transaction('rw', db.apicultores, async () => {
-          for (const a of actualizados) {
-            await db.apicultores.update(a.id, { email: a.email, updated_at: new Date().toISOString(), sync_status: SYNC_STATUS.PENDING })
-          }
-        })
-        syncAll(true).catch(err => console.error('[Apicultores] Error al sincronizar emails:', err))
-      }
+      console.info('[Apicultores] Datos obtenidos exclusivamente del padrón maestro, sin completarlos desde diagnósticos')
 
       console.log('[Apicultores] Cargados:', all.length)
       setApicultores(all)
     } catch (err) {
       console.error('[Apicultores] Error:', err)
-      alert('Error al cargar apicultores: ' + err.message)
-      setApicultores([])
+      setErrorCarga('No se pudo actualizar el padrón: ' + err.message)
     } finally {
       setLoading(false)
     }
@@ -115,30 +93,27 @@ export default function Apicultores() {
   useEffect(() => {
     load()
     // Forzar sincronización al abrir la página para traer apicultores desde Supabase
-    syncAll(true).catch(err => console.error('[Apicultores] Error al sincronizar:', err))
+    const detenerPadron = suscribirPadron(load)
     // Recargar automáticamente cuando termine una sincronización
     const unsub = onSyncChange(status => {
-      if (status === 'synced') load()
+      if (status === 'synced' || status === 'error') load()
     })
-    return unsub
+    return () => { unsub(); detenerPadron() }
   }, [])
 
   async function deleteApicultor(id) {
     if (!confirm('¿Eliminar este apicultor?')) return
-    const apicultor = await db.apicultores.get(id)
-    if (apicultor) {
-      // Soft delete con marca manual
-      await db.apicultores.update(id, {
-        ...apicultor,
-        deleted_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
-        sync_status: SYNC_STATUS.PENDING,
-        eliminado_manual: true
-      })
+    try {
+      const apicultor = apicultores.find(fila => fila.id === id)
+      if (apicultor) {
+        // Soft delete con marca manual
+        await eliminarApicultorPadron(id, apicultor.updated_at)
+      }
+      // Sincronizar automáticamente con full sync
+      await load()
+    } catch (error) {
+      alert('No se eliminó el apicultor: ' + error.message)
     }
-    load()
-    // Sincronizar automáticamente con full sync
-    syncAll(true)
   }
 
   function startEdit(apicultor) {
@@ -182,11 +157,8 @@ export default function Apicultores() {
       return
     }
 
-    const now = new Date().toISOString()
-
     try {
       const apicultorData = {
-        uuid: generateUUID(),
         nombres: newApicultor.nombres.toUpperCase(),
         apellidos: newApicultor.apellidos.toUpperCase(),
         nombre_completo: `${newApicultor.nombres} ${newApicultor.apellidos}`.toUpperCase().trim(),
@@ -197,18 +169,13 @@ export default function Apicultores() {
         comuna: (newApicultor.comuna || '').toUpperCase(),
         direccion: (newApicultor.direccion || '').toUpperCase(),
         programa_indap: (newApicultor.programa_indap || '').toUpperCase(),
-        sync_status: SYNC_STATUS.PENDING,
-        created_at: now,
-        updated_at: now,
-        deleted_at: null,
       }
 
-      await db.apicultores.add(apicultorData)
+      await crearApicultorPadron(apicultorData)
       alert('✓ Apicultor creado correctamente')
       closeAddModal()
-      load()
       // Sincronizar automáticamente con full sync
-      syncAll(true)
+      await load()
     } catch (err) {
       alert('Error al crear apicultor: ' + err.message)
     }
@@ -220,25 +187,25 @@ export default function Apicultores() {
   }
 
   async function saveEdit() {
-    const now = new Date().toISOString()
     const nombreCompleto = `${editForm.nombres} ${editForm.apellidos}`.toUpperCase().trim()
-    await db.apicultores.update(editingId, {
-      ...editForm,
-      nombre_completo: nombreCompleto,
-      nombres: editForm.nombres.toUpperCase(),
-      apellidos: editForm.apellidos.toUpperCase(),
-      n_reg_sag: editForm.n_reg_sag ? editForm.n_reg_sag.toUpperCase().trim() : '',
-      comuna: editForm.comuna ? editForm.comuna.toUpperCase() : '',
-      direccion: editForm.direccion ? editForm.direccion.toUpperCase() : '',
-      programa_indap: editForm.programa_indap ? editForm.programa_indap.toUpperCase() : '',
-      updated_at: now,
-      sync_status: SYNC_STATUS.PENDING
-    })
-    setEditingId(null)
-    setEditForm({})
-    load()
-    // Sincronizar automáticamente con full sync
-    syncAll(true)
+    try {
+      await editarApicultorPadron(editingId, {
+        ...editForm,
+        nombre_completo: nombreCompleto,
+        nombres: editForm.nombres.toUpperCase(),
+        apellidos: editForm.apellidos.toUpperCase(),
+        n_reg_sag: editForm.n_reg_sag ? editForm.n_reg_sag.toUpperCase().trim() : '',
+        comuna: editForm.comuna ? editForm.comuna.toUpperCase() : '',
+        direccion: editForm.direccion ? editForm.direccion.toUpperCase() : '',
+        programa_indap: editForm.programa_indap ? editForm.programa_indap.toUpperCase() : '',
+      }, editForm.updated_at)
+      setEditingId(null)
+      setEditForm({})
+      // Sincronizar automáticamente con full sync
+      await load()
+    } catch (error) {
+      alert('No se guardaron los cambios: ' + error.message)
+    }
   }
 
   function handleEditChange(field, value) {
@@ -278,6 +245,15 @@ export default function Apicultores() {
 
   return (
     <div className="p-4 space-y-4">
+      {errorCarga && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{errorCarga}</div>}
+      {copiasLocales.length > 0 && (
+        <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          Hay cambios locales conservados pendientes de revisión. No se han fusionado, borrado ni subido como nuevas fichas.
+          <ul className="mt-2 list-disc pl-5">
+            {copiasLocales.map(fila => <li key={fila.id}>{fila.nombre_completo || fila.rut}: {fila.sync_error || 'Copia local antigua conservada, no pertenece a una cola de envío automático.'}</li>)}
+          </ul>
+        </div>
+      )}
       <div className="print-only apicultores-print-header">
         <img src="/Logo/LOGO%20ASB.png.png" alt="ASB" />
         <div className="aph-title">
@@ -496,7 +472,9 @@ export default function Apicultores() {
                     ) : (
                       // Modo lectura
                       <>
-                        <td className="px-2 py-2 font-medium text-gray-800">{a.nombres}</td>
+                        <td className="px-2 py-2 font-medium text-gray-800">{a.nombres}
+                          {Number(a.fichas_historicas) > 0 && <Link to={`/apicultores/${a.uuid}/historico`} className="block text-xs text-honey-700 underline no-print">Ver histórico conservado</Link>}
+                        </td>
                         <td className="px-2 py-2 font-medium text-gray-800">{a.apellidos}</td>
                         <td className="px-2 py-2 text-gray-600 whitespace-nowrap">{a.rut}</td>
                         <td className="px-2 py-2">

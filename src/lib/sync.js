@@ -1,6 +1,7 @@
 import { db, SYNC_STATUS } from './db'
 import { supabase, isSupabaseConfigured } from './supabase'
 import { nombreSeguro, VISITAS_FOTOS_BUCKET } from './visitaFotos'
+import { planificarEnvioApicultor } from './apicultoresSyncPolicy'
 
 let isSyncing = false
 let pendingSync = false
@@ -34,6 +35,18 @@ function notifySyncListeners(status) {
 }
 
 export async function syncAll(forceFull = false) {
+  if (isSyncing) {
+    pendingSync = true
+    return
+  }
+  if (typeof navigator !== 'undefined' && navigator.locks?.request) {
+    return navigator.locks.request('pap-apicola-sync', { ifAvailable: true }, lock =>
+      lock ? ejecutarSync(forceFull) : undefined)
+  }
+  return ejecutarSync(forceFull)
+}
+
+async function ejecutarSync(forceFull = false) {
   console.log('[Sync] syncAll llamado, forceFull=', forceFull)
   console.log('[Sync] isSupabaseConfigured:', isSupabaseConfigured())
   console.log('[Sync] navigator.onLine:', navigator.onLine)
@@ -71,7 +84,7 @@ export async function syncAll(forceFull = false) {
       
       // 2. Sincronizar apicultores
       console.log('[Sync] Paso 2: syncApicultores')
-      await syncApicultores(fullSyncInProgress)
+      const conflictosApicultores = []
 
       // 3. Sincronizar equipo técnico
       console.log('[Sync] Paso 3: syncEquipoTecnico')
@@ -84,6 +97,9 @@ export async function syncAll(forceFull = false) {
       // 4. Procesar eliminaciones
       console.log('[Sync] Paso 4: syncDeletions')
       await syncDeletions()
+      if (conflictosApicultores.length) {
+        throw new Error(`${conflictosApicultores.length} fichas locales conservadas pendientes de revisión; los datos remotos se descargaron sin duplicarlas.`)
+      }
       
       hasDoneInitialSync = true
       localStorage.setItem('last_sync_at', new Date().toISOString())
@@ -171,29 +187,24 @@ async function sincronizarTumbaApicultor(item) {
   delete payload.id
   delete payload.sync_status
   delete payload.eliminado_manual
+  const { data: remoto, error: errorLectura } = await supabase.from('apicultores')
+    .select('uuid,updated_at,deleted_at').eq('uuid', payload.uuid).maybeSingle()
+  if (errorLectura) throw errorLectura
+  if (!remoto) throw new Error('Ficha remota ausente; eliminación local conservada para revisión.')
+  if (remoto.deleted_at) return
+  if (new Date(remoto.updated_at || 0).getTime() > new Date(item.updated_at || 0).getTime()) {
+    throw new Error('La ficha remota cambió después de la eliminación local; no se eliminará automáticamente.')
+  }
   const now = new Date().toISOString()
-  const { data: updatedRows, error } = await supabase
-    .from('apicultores')
-    .update({ deleted_at: payload.deleted_at, updated_at: now })
-    .eq('uuid', payload.uuid)
-    .select('uuid')
+  let query = supabase.from('apicultores')
+    .update({ deleted_at: payload.deleted_at, updated_at: now }).eq('uuid', payload.uuid)
+  query = remoto.updated_at ? query.eq('updated_at', remoto.updated_at) : query.is('updated_at', null)
+  const { data: updatedRows, error } = await query.select('uuid')
 
   if (error) throw error
 
   if (!updatedRows || updatedRows.length === 0) {
-    const { error: upsertError } = await supabase
-      .from('apicultores')
-      .upsert({ ...payload, updated_at: now }, { onConflict: 'uuid' })
-    if (upsertError) throw upsertError
-  }
-
-  if (payload.nombre_completo?.trim()) {
-    const { error: duplicateError } = await supabase
-      .from('apicultores')
-      .update({ deleted_at: payload.deleted_at, updated_at: now })
-      .eq('nombre_completo', payload.nombre_completo)
-      .neq('uuid', payload.uuid)
-    if (duplicateError) throw duplicateError
+    throw new Error('La ficha no existe en el servidor; se conserva la eliminación local pendiente sin crear otra ficha.')
   }
 }
 
@@ -208,9 +219,20 @@ async function syncApicultores(forceFull = false) {
   console.log(`[Sync] ${pendingApicultores.length} apicultores pendientes, ${pendingApicultores.filter(a => a.deleted_at).length} eliminados`)  
   
   let pushErrors = []
+  const identidadRemota = []
+  if (pendingApicultores.length) {
+    for (let desde = 0; ; desde += 500) {
+      const { data, error } = await supabase.from('apicultores')
+        .select('uuid,rut,nombre_completo,nombres,apellidos,deleted_at,updated_at').order('uuid').range(desde, desde + 499)
+      if (error) throw error
+      identidadRemota.push(...(data || []))
+      if (!data || data.length < 500) break
+    }
+  }
   for (const item of pendingApicultores) {
     const { id: localId, sync_status, ...payload } = item
     delete payload.cofinanciamiento
+    delete payload.sync_error
     
     if (payload.deleted_at) {
       try {
@@ -225,20 +247,34 @@ async function syncApicultores(forceFull = false) {
       continue
     }
     
-    const { error } = await supabase
-      .from('apicultores')
-      .upsert({ ...payload }, { onConflict: 'uuid' })
-    
-    if (error) {
-      console.error('[Sync] Error al sincronizar apicultor:', error)
+    try {
+      const accion = planificarEnvioApicultor(item, identidadRemota)
+      delete payload.creado_manual
+      delete payload.eliminado_manual
+      const remoto = identidadRemota.find(fila => fila.uuid === item.uuid)
+      let query
+      if (accion === 'crear') {
+        query = supabase.from('apicultores').insert(payload)
+      } else {
+        query = supabase.from('apicultores').update(payload).eq('uuid', item.uuid)
+        query = remoto.updated_at ? query.eq('updated_at', remoto.updated_at) : query.is('updated_at', null)
+      }
+      const { data, error } = await query.select('uuid,updated_at').single()
+      if (error) throw error
+      identidadRemota.push({ ...payload, ...data })
+      const actual = await db.apicultores.get(item.id)
+      if (actual?.updated_at === item.updated_at) {
+        await db.apicultores.update(item.id, { sync_status: SYNC_STATUS.SYNCED, sync_error: null })
+      }
+    } catch (error) {
+      console.error('[Sync] Ficha conservada pendiente de revisión:', item.uuid, error)
+      await db.apicultores.update(item.id, { sync_error: error.message || 'Conflicto pendiente de revisión' })
       pushErrors.push(error)
-    } else {
-      await db.apicultores.update(item.id, { sync_status: SYNC_STATUS.SYNCED })
     }
   }
   
   if (pushErrors.length > 0) {
-    throw new Error(`${pushErrors.length} apicultores no pudieron sincronizarse`)
+    console.warn(`[Sync] ${pushErrors.length} fichas locales conservadas sin enviar por conflicto`)
   }
   
   // 2. En modo full sync, eliminar locales que no existen en servidor
@@ -256,8 +292,7 @@ async function syncApicultores(forceFull = false) {
         // para evitar que reaparezcan si otro dispositivo los vuelve a subir.
         if (local.deleted_at) continue
         if (!remoteUUIDSet.has(local.uuid) && local.sync_status === SYNC_STATUS.SYNCED) {
-          console.log(`[Sync] Eliminando apicultor local que ya no existe en servidor: ${local.uuid}`)
-          await db.apicultores.delete(local.id)
+          console.warn(`[Sync] Copia local sin correspondencia remota conservada para revisión: ${local.uuid}`)
         }
       }
     }
@@ -360,6 +395,7 @@ async function syncApicultores(forceFull = false) {
   
   localStorage.setItem('last_sync_apicultores', new Date().toISOString())
   console.log('[Sync] Apicultores sincronizados')
+  return pushErrors
 }
 
 async function syncEquipoTecnico(forceFull = false) {
@@ -632,7 +668,7 @@ async function syncDeletions() {
   }
   
   // Procesar eliminaciones de apicultores
-  const localDeletedApicultores = await db.apicultores.where('deleted_at').above('').toArray()
+  const localDeletedApicultores = []
   console.log(`[Sync] ${localDeletedApicultores.length} apicultores marcados para eliminación`)
   
   for (const item of localDeletedApicultores) {
@@ -709,9 +745,9 @@ export function setupAutoSync() {
     const isNewDevice = !lastSync || !hardResetDone
     
     if (isNewDevice) {
-      console.log('[Sync] Nuevo dispositivo detectado - ejecutando HARD RESET')
+      console.log('[Sync] Descarga inicial sin borrar datos locales')
       // Usar setTimeout para no bloquear el inicio de la app
-      setTimeout(() => hardResetAndSync(), 100)
+      setTimeout(() => syncAll(true), 100)
     } else {
       console.log('[Sync] Sincronización normal al iniciar')
       syncAll(true) // Forzar full sync en cada inicio para asegurar consistencia
@@ -757,7 +793,7 @@ function setupRealtime() {
 
 // Exponer funciones globales para debugging
 if (typeof window !== 'undefined') {
-  window.hardResetAndSync = hardResetAndSync
+  window.hardResetAndSync = forceFullSync
   window.forceFullSync = forceFullSync
   window.getSyncStatus = getSyncStatus
 }
@@ -865,9 +901,8 @@ export async function hardResetAndSync() {
 
 export async function getPendingCount() {
   const pendingVisitas = await db.visitas.where('sync_status').equals(SYNC_STATUS.PENDING).count()
-  const pendingApicultores = await db.apicultores.where('sync_status').equals(SYNC_STATUS.PENDING).count()
   const pendingEquipo = await db.equipo_tecnico.where('sync_status').equals(SYNC_STATUS.PENDING).count()
-  return pendingVisitas + pendingApicultores + pendingEquipo
+  return pendingVisitas + pendingEquipo
 }
 
 // Función helper para verificar estado de sync

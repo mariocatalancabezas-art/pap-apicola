@@ -33,6 +33,7 @@ import ImpresionProyectos from './pages/ImpresionProyectos'
 import CreditoApicola from './pages/CreditoApicola'
 import ImpresionDatos from './pages/ImpresionDatos'
 import Cofinanciamiento from './pages/Cofinanciamiento'
+import HistoricoApicultor from './pages/HistoricoApicultor'
 import { AuthProvider, useAuth } from './lib/AuthContext'
 import { initApicultores } from './lib/initApicultores'
 import { setupAutoSync } from './lib/sync'
@@ -69,6 +70,7 @@ function AppRoutes() {
         <Route path="impresion-datos" element={<ImpresionDatos />} />
         <Route path="visita/editar/:id" element={<EditarVisita />} />
         <Route path="apicultores" element={<Apicultores />} />
+        <Route path="apicultores/:uuid/historico" element={<HistoricoApicultor />} />
         <Route path="equipo-tecnico" element={<EquipoTecnico />} />
         <Route path="backups" element={<Backups />} />
         <Route path="usuarios" element={<Usuarios />} />

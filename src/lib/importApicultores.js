@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx'
 import { db } from './db'
+import { listarApicultoresPadron } from './apicultoresPadron'
 
 // Función para formatear RUT (agregar puntos)
 export function formatRUT(rut) {
@@ -106,7 +107,7 @@ export async function buscarApicultoresPorNombre(query) {
   const searchTerm = query.toUpperCase().trim()
 
   // Buscar en nombre_completo, nombres o apellidos
-  const all = await db.apicultores.toArray()
+  const all = await listarApicultoresPadron()
 
   const filtered = all.filter(a => {
     const nombreCompleto = (a.nombre_completo || '').toUpperCase()
@@ -119,15 +120,7 @@ export async function buscarApicultoresPorNombre(query) {
   })
 
   // Deduplicar por nombre_completo para evitar mostrar el mismo apicultor múltiples veces
-  const seenNames = new Set()
-  const finalResults = []
-  for (const a of filtered) {
-    const nombreKey = (a.nombre_completo || '').toUpperCase().trim()
-    if (!seenNames.has(nombreKey)) {
-      seenNames.add(nombreKey)
-      finalResults.push(a)
-    }
-  }
+  const finalResults = filtered
 
   return finalResults.slice(0, 10) // Máximo 10 resultados
 }

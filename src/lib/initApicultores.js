@@ -146,9 +146,6 @@ async function fixNombreCompletoMismatch() {
 // Ya no importa desde Excel. Solo retorna la cantidad actual mientras la
 // sincronización normal trae los datos desde Supabase.
 export async function initApicultores() {
-  await migrarApicultoresSincronizados()
-  await seedApicultoresFromVisitas()
-  await fixNombreCompletoMismatch()
   const count = await db.apicultores.count()
   console.log(`[Apicultores] initApicultores: ${count} apicultores locales. Sincronización desde Supabase.`)
   return { count, imported: false }

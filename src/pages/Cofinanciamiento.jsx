@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { ArrowUpDown, DollarSign, RefreshCw } from 'lucide-react'
-import { supabase } from '../lib/supabase'
+import { listarApicultoresPadron, editarApicultorPadron, suscribirPadron } from '../lib/apicultoresPadron'
+import { normalizarRutApicultor } from '../lib/apicultoresSyncPolicy'
 
 const COLUMNAS = [
   ['nombre', 'Nombre'], ['rut', 'RUT'], ['comuna', 'Comuna'], ['cofinanciamiento', 'Cofinanciamiento'],
@@ -15,8 +16,18 @@ export function ordenarCofinanciamiento(filas, campo, direccion) {
   return [...filas].sort((a, b) => direccion * String(valor(a)).localeCompare(String(valor(b)), 'es', { numeric: true, sensitivity: 'base' }))
 }
 
+export function filtrarCofinanciamiento(filas, busqueda) {
+  const normalizar = valor => String(valor || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim()
+  const texto = normalizar(busqueda)
+  const rut = texto.replace(/[.\-\s]/g, '')
+  return filas.filter(fila => [fila.nombre_completo, `${fila.nombres || ''} ${fila.apellidos || ''}`, fila.comuna]
+    .some(valor => normalizar(valor).includes(texto))
+    || (rut !== '' && normalizar(fila.rut).replace(/[.\-\s]/g, '').includes(rut)))
+}
+
 export default function Cofinanciamiento() {
   const [filas, setFilas] = useState([])
+  const [busqueda, setBusqueda] = useState('')
   const [orden, setOrden] = useState({ campo: 'nombre', direccion: 1 })
   const [abierto, setAbierto] = useState(null)
   const [cargando, setCargando] = useState(true)
@@ -33,21 +44,7 @@ export default function Cofinanciamiento() {
     setError('')
     setAbierto(null)
     try {
-      if (!supabase) throw new Error('Supabase no está configurado')
-      const filasCargadas = []
-      for (let desde = 0; ; desde += 500) {
-        const { data, error: fallo } = await supabase.from('apicultores')
-          .select('uuid,nombre_completo,nombres,apellidos,rut,comuna,cofinanciamiento')
-          .is('deleted_at', null).order('uuid').range(desde, desde + 499)
-        if (fallo) {
-          if (fallo.code === '42703' || fallo.code === 'PGRST204') {
-            throw new Error('Falta habilitar el campo de cofinanciamiento en Supabase. Los estados no se pueden guardar hasta aplicar la migración.')
-          }
-          throw new Error(fallo.message)
-        }
-        filasCargadas.push(...(data || []))
-        if (!data || data.length < 500) break
-      }
+      const filasCargadas = await listarApicultoresPadron('uuid,nombre_completo,nombres,apellidos,rut,comuna,cofinanciamiento,cofinanciamiento_efectivo,updated_at')
       setFilas(filasCargadas)
       setListo(true)
     } catch (e) {
@@ -61,25 +58,27 @@ export default function Cofinanciamiento() {
 
   useEffect(() => {
     cargar()
-    const refrescar = () => cargar()
-    window.addEventListener('focus', refrescar)
-    return () => window.removeEventListener('focus', refrescar)
+    return suscribirPadron(cargar)
   }, [])
 
   async function cambiar(fila, estado) {
-    if (ocupado.current || !listo) return
+    if (ocupado.current || !listo || !ESTADOS[estado]) return
+    setAbierto(null)
+    if (fila.cofinanciamiento === estado) return
     ocupado.current = true
+    if (ESTADOS[fila.cofinanciamiento] && !window.confirm(
+      `¿Confirmas cambiar el cofinanciamiento de ${fila.nombre_completo || fila.rut || 'este apicultor'} de ${ESTADOS[fila.cofinanciamiento]} a ${ESTADOS[estado]}?`
+    )) {
+      ocupado.current = false
+      return
+    }
     setGuardando(fila.uuid)
     setAbierto(null)
     setError('')
     setMensaje('')
     try {
-      const { data, error: fallo } = await supabase.from('apicultores')
-        .update({ cofinanciamiento: estado })
-        .eq('uuid', fila.uuid).is('deleted_at', null)
-        .select('uuid,cofinanciamiento').single()
-      if (fallo) throw new Error(fallo.message)
-      setFilas(prev => prev.map(f => f.uuid === data.uuid ? { ...f, cofinanciamiento: data.cofinanciamiento } : f))
+      const data = await editarApicultorPadron(fila.uuid, { cofinanciamiento: estado }, fila.updated_at)
+      setFilas(prev => prev.map(f => f.uuid === data.uuid ? { ...f, cofinanciamiento: estado, updated_at: data.updated_at } : f))
       setMensaje('Estado guardado correctamente.')
     } catch (e) {
       setError(`No se guardó el cambio. Se conserva el estado anterior: ${e.message}`)
@@ -94,6 +93,14 @@ export default function Cofinanciamiento() {
     setOrden(prev => ({ campo, direccion: prev.campo === campo ? -prev.direccion : 1 }))
   }
 
+  const filtradas = filtrarCofinanciamiento(filas, busqueda)
+  const porRut = new Map()
+  for (const fila of filas) {
+    const rut = normalizarRutApicultor(fila.rut)
+    if (rut) porRut.set(rut, (porRut.get(rut) || 0) + 1)
+  }
+  const rutsRepetidos = [...porRut.values()].filter(cantidad => cantidad > 1).length
+
   return (
     <div className="p-4 space-y-4">
       <div className="flex items-center justify-between gap-3">
@@ -103,7 +110,17 @@ export default function Cofinanciamiento() {
           <RefreshCw className={`w-4 h-4 ${cargando ? 'animate-spin' : ''}`} />Actualizar
         </button>
       </div>
-      <p className="text-sm text-gray-500">{filas.length} apicultores. Presiona $ para seleccionar el estado. Blanco: sin selección; verde: pagado; rojo: no pagado.</p>
+      <div className="max-w-sm">
+        <label htmlFor="buscar-cofinanciamiento" className="block text-xs font-medium text-gray-600 mb-1">Buscar apicultor</label>
+        <input id="buscar-cofinanciamiento" type="search" value={busqueda}
+          onChange={e => { setBusqueda(e.target.value); setAbierto(null) }}
+          placeholder="Nombre, RUT o comuna…" className="input-field w-full" />
+      </div>
+      {rutsRepetidos > 0 && <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+        El servidor contiene {filas.length} fichas y {porRut.size} RUT distintos; {rutsRepetidos} RUT tienen fichas repetidas.
+        No se han borrado ni fusionado registros. Las filas repetidas están identificadas para revisión antes de cambiar sus pagos.
+      </div>}
+      <p className="text-sm text-gray-500">{filtradas.length} de {filas.length} fichas. Presiona $ para la primera selección o el estado para cambiarlo. Blanco: sin selección; verde: pagado; rojo: no pagado.</p>
       {error && <div role="alert" className="rounded-lg bg-red-50 border border-red-200 p-3 text-sm text-red-700">{error}</div>}
       <p role="status" className="text-sm text-emerald-700">{guardando ? 'Guardando…' : mensaje}</p>
       {cargando && <p className="text-sm text-gray-500">Cargando listado…</p>}
@@ -119,10 +136,12 @@ export default function Cofinanciamiento() {
             ))}</tr>
           </thead>
           <tbody>
-            {ordenarCofinanciamiento(filas, orden.campo, orden.direccion).map(fila => (
+            {ordenarCofinanciamiento(filtradas, orden.campo, orden.direccion).map(fila => (
               <tr key={fila.uuid} className={`border-b last:border-0 ${fila.cofinanciamiento === 'pagado' ? 'bg-green-50' : fila.cofinanciamiento === 'no_pagado' ? 'bg-red-50' : 'bg-white'}`}>
                 <td className="px-3 py-3">{fila.nombre_completo || `${fila.nombres || ''} ${fila.apellidos || ''}`.trim()}</td>
-                <td className="px-3 py-3 whitespace-nowrap">{fila.rut || '—'}</td>
+                <td className="px-3 py-3 whitespace-nowrap">{fila.rut || '—'}
+                  {(porRut.get(normalizarRutApicultor(fila.rut)) || 0) > 1 && <span className="block text-xs text-amber-800">RUT repetido: revisar fichas</span>}
+                </td>
                 <td className="px-3 py-3">{fila.comuna || '—'}</td>
                 <td className="px-3 py-3">
                   <button type="button" disabled={!listo || cargando || !!guardando}
@@ -130,7 +149,7 @@ export default function Cofinanciamiento() {
                     aria-expanded={abierto === fila.uuid}
                     onClick={() => setAbierto(prev => prev === fila.uuid ? null : fila.uuid)}
                     className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 disabled:opacity-50">
-                    <DollarSign className="w-4 h-4" />{ESTADOS[fila.cofinanciamiento] || <span className="sr-only">Sin selección</span>}
+                    {ESTADOS[fila.cofinanciamiento] || <><DollarSign className="w-4 h-4" /><span className="sr-only">Sin selección</span></>}
                   </button>
                   {abierto === fila.uuid && (
                     <div className="mt-2 flex flex-wrap gap-2" onKeyDown={e => { if (e.key === 'Escape') setAbierto(null) }}>
@@ -143,7 +162,7 @@ export default function Cofinanciamiento() {
                 </td>
               </tr>
             ))}
-            {!cargando && listo && filas.length === 0 && <tr><td colSpan={4} className="p-4 text-center text-gray-500">No hay apicultores activos.</td></tr>}
+            {!cargando && listo && filtradas.length === 0 && <tr><td colSpan={4} className="p-4 text-center text-gray-500">{filas.length ? 'No hay resultados para esta búsqueda.' : 'No hay apicultores activos.'}</td></tr>}
           </tbody>
         </table>
       </div>

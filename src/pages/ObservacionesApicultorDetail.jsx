@@ -4,6 +4,7 @@ import { ArrowLeft, Save, Plus, Trash2, FileText, Stethoscope } from 'lucide-rea
 import { db, SYNC_STATUS, generateUUID } from '../lib/db'
 import { useAuth } from '../lib/AuthContext'
 import { syncAll } from '../lib/sync'
+import { obtenerApicultorPadron, editarApicultorPadron } from '../lib/apicultoresPadron'
 import VoiceInput from '../components/VoiceInput'
 
 const TIPOS = {
@@ -69,7 +70,7 @@ export default function ObservacionesApicultorDetail() {
   async function cargar() {
     setLoading(true)
     try {
-      const a = await db.apicultores.get(Number(id))
+      const a = await obtenerApicultorPadron(id)
       if (!a) {
         setMsg('✗ Apicultor no encontrado')
         setLoading(false)
@@ -131,11 +132,8 @@ export default function ObservacionesApicultorDetail() {
         observacionesActual = {}
       }
       observacionesActual = { ...observacionesActual, [tipo]: observaciones }
-      await db.apicultores.update(apicultor.id, {
-        observaciones: observacionesActual,
-        updated_at: now,
-        sync_status: SYNC_STATUS.PENDING,
-      })
+      await editarApicultorPadron(apicultor.uuid, { observaciones: observacionesActual }, apicultor.updated_at)
+      await cargar()
       setMsg('✓ Observaciones guardadas')
       syncAll(true).catch(err => console.error('Sync error:', err))
     } catch (err) {

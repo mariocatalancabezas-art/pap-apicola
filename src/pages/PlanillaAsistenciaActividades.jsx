@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { ArrowLeft, Printer, FileDown, Share2, Loader2 } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { db } from '../lib/db'
+import { listarApicultoresPadron } from '../lib/apicultoresPadron'
 import { exportarPDF, generarPDFBlob, compartirPDF } from '../lib/planillaPdf'
 
 function formatearRut(rut) {
@@ -26,18 +27,8 @@ export default function PlanillaAsistenciaActividades() {
   async function cargar() {
     setLoading(true)
     try {
-      const all = await db.apicultores
-        .filter(a => !a.deleted_at)
-        .sortBy('nombre_completo')
-      const seen = new Set()
-      const unicos = []
-      for (const a of all) {
-        const key = (a.nombre_completo || '').trim().toUpperCase()
-        if (!key || seen.has(key)) continue
-        seen.add(key)
-        unicos.push(a)
-      }
-      setApicultores(unicos)
+      const all = await listarApicultoresPadron()
+      setApicultores(all)
     } catch (err) {
       console.error(err)
     } finally {

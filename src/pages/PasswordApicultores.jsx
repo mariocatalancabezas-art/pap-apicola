@@ -3,6 +3,7 @@ import { Lock, Eye, EyeOff, Save, Search, KeyRound, Copy, Check, Settings } from
 import { db, SYNC_STATUS } from '../lib/db'
 import { useAuth } from '../lib/AuthContext'
 import { syncAll } from '../lib/sync'
+import { listarApicultoresPadron, editarApicultorPadron } from '../lib/apicultoresPadron'
 
 const PIN_KEY = 'pap_password_pin'
 const DEFAULT_PIN = '162126'
@@ -100,19 +101,9 @@ export default function PasswordApicultores() {
   async function cargar() {
     setLoading(true)
     try {
-      const all = await db.apicultores
-        .filter(a => !a.deleted_at)
-        .sortBy('nombre_completo')
+      const all = await listarApicultoresPadron('uuid,nombres,apellidos,nombre_completo,rut,usuario_sipec,contraseña_sipec,contraseña_sii,updated_at')
       // Dejar solo un registro por nombre completo (evita duplicados visuales)
-      const seen = new Set()
-      const unicos = []
-      for (const a of all) {
-        const key = (a.nombre_completo || '').trim().toUpperCase()
-        if (!key || seen.has(key)) continue
-        seen.add(key)
-        unicos.push(a)
-      }
-      setApicultores(unicos)
+      setApicultores(all)
     } catch (err) {
       setMsg('✗ Error al cargar: ' + err.message)
     } finally {
@@ -184,11 +175,8 @@ export default function PasswordApicultores() {
     setSavingId(a.id)
     try {
       const now = new Date().toISOString()
-      await db.apicultores.update(a.id, {
-        ...cambios,
-        updated_at: now,
-        sync_status: SYNC_STATUS.PENDING,
-      })
+      await editarApicultorPadron(a.uuid, cambios, a.updated_at)
+      await cargar()
       setMsg('✓ Datos guardados')
       campos.forEach(c => {
         setDraft(prev => ({ ...prev, [`${a.id}-${c}`]: undefined }))

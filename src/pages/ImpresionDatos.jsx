@@ -5,6 +5,7 @@ import {
   Search, Share2, Trash2, X,
 } from 'lucide-react'
 import { db } from '../lib/db'
+import { listarApicultoresPadron } from '../lib/apicultoresPadron'
 import { listProyectos } from '../lib/proyectosInversion'
 import {
   exportarPDF,
@@ -149,16 +150,10 @@ export default function ImpresionDatos() {
     async function load() {
       setLoading(true)
       const [allApicultores, allDiagnosticos] = await Promise.all([
-        db.apicultores.filter(apicultor => !apicultor.deleted_at).sortBy('nombre_completo'),
+        listarApicultoresPadron(),
         db.visitas.filter(diagnostico => !diagnostico.deleted_at).toArray(),
       ])
-      const seen = new Set()
-      const uniqueApicultores = allApicultores.filter(apicultor => {
-        const key = normalizarNombre(nombreCompleto(apicultor))
-        if (!key || seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
+      const uniqueApicultores = allApicultores
       if (!active) return
       setApicultores(uniqueApicultores)
       setDiagnosticos(allDiagnosticos.filter(diagnostico => (
