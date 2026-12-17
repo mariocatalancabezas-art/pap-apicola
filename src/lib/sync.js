@@ -167,6 +167,7 @@ async function sincronizarTumbaApicultor(item) {
     return
   }
   const payload = { ...item }
+  delete payload.cofinanciamiento
   delete payload.id
   delete payload.sync_status
   delete payload.eliminado_manual
@@ -209,6 +210,7 @@ async function syncApicultores(forceFull = false) {
   let pushErrors = []
   for (const item of pendingApicultores) {
     const { id: localId, sync_status, ...payload } = item
+    delete payload.cofinanciamiento
     
     if (payload.deleted_at) {
       try {

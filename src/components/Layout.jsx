@@ -45,6 +45,7 @@ const NAV_ALL = [
         label: 'Proyectos de Inversión',
         permission: 'puede_ver_proyectos_inversion',
       },
+      { to: '/cofinanciamiento', icon: CreditCard, label: 'Cofinanciamiento' },
       { to: '/impresion-datos', icon: Printer, label: 'Impresión de Datos' },
       {
         to: '/calendario-actividades',

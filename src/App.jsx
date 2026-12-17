@@ -32,6 +32,7 @@ import ResumenProyectosInversion from './pages/ResumenProyectosInversion'
 import ImpresionProyectos from './pages/ImpresionProyectos'
 import CreditoApicola from './pages/CreditoApicola'
 import ImpresionDatos from './pages/ImpresionDatos'
+import Cofinanciamiento from './pages/Cofinanciamiento'
 import { AuthProvider, useAuth } from './lib/AuthContext'
 import { initApicultores } from './lib/initApicultores'
 import { setupAutoSync } from './lib/sync'
@@ -80,6 +81,7 @@ function AppRoutes() {
         <Route path="historial-visita-administrativa" element={<HistorialVisitaAdministrativa />} />
         <Route path="otras-planillas" element={<OtrasPlanillas />} />
         <Route path="calendario-actividades" element={<CalendarioActividades />} />
+        <Route path="cofinanciamiento" element={<Cofinanciamiento />} />
         <Route path="proyectos-inversion" element={<ProyectosInversion />} />
         <Route path="proyectos-inversion/nuevo" element={<ProyectoInversion />} />
         <Route path="proyectos-inversion/resumen" element={<ResumenProyectosInversion />} />
